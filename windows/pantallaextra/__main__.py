@@ -5,6 +5,7 @@ Opciones para diagnóstico:
   --consola           sin ventana, muestra el registro en la terminal
   --ip 192.168.1.20   conectar por Wi-Fi a esa IP
   --prueba            patrón de prueba en vez de la pantalla (sirve en cualquier sistema)
+  --minimizado        abrir minimizado (para el inicio de Windows)
   --pantalla NOMBRE   "virtual" o una pantalla que ya existe (\\.\DISPLAY2)
 """
 
@@ -37,6 +38,7 @@ def main() -> int:
     parser.add_argument("--fps", type=int, choices=(60, 120))
     parser.add_argument("--codec", choices=("auto", "hevc", "h264"))
     parser.add_argument("--pantalla", help='"virtual" o una pantalla existente, p. ej. \\\\.\\DISPLAY2')
+    parser.add_argument("--minimizado", action="store_true", help="abrir la ventana minimizada (inicio de Windows)")
     parser.add_argument("--segundos", type=float, help="salir solo después de N segundos (pruebas)")
     args = parser.parse_args()
 
@@ -56,7 +58,7 @@ def main() -> int:
     if not headless:
         from .gui import run_gui
 
-        return run_gui(settings)
+        return run_gui(settings, minimized=args.minimizado)
 
     _attach_console()
     log = Logger(echo=True)

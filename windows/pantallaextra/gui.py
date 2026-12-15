@@ -387,12 +387,14 @@ def _icon_path() -> str:
     return ""
 
 
-def run_gui(settings: Settings) -> int:
+def run_gui(settings: Settings, minimized: bool = False) -> int:
     root = tk.Tk()
     try:
         root.iconbitmap(default=_icon_path())
     except tk.TclError:
         pass
     App(root, settings)
+    if minimized:
+        root.iconify()  # arranca en la barra de tareas; el programa funciona igual
     root.mainloop()
     return 0
