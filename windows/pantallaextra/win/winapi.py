@@ -86,6 +86,8 @@ class _DEVMODE_DISPLAY(ctypes.Structure):
 
 
 class _DEVMODE_U1(ctypes.Union):
+    # Ambos anónimos: así dm.dmPosition funciona igual que en C.
+    _anonymous_ = ("printer", "display")
     _fields_ = [("printer", _DEVMODE_PRINTER), ("display", _DEVMODE_DISPLAY)]
 
 

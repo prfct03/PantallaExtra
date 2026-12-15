@@ -53,14 +53,34 @@ def check_basico() -> bool:
         if ok:
             log(f"OK  {len(EXPECTED_SIZES)} estructuras con el tamaño correcto")
 
+    # Campos dentro de uniones anónimas: se usan como en C (dm.dmPosition, inp.mi…).
+    dm = W.DEVMODEW()
+    inp = W.INPUT()
+    pti = W.POINTER_TYPE_INFO()
+    try:
+        offsets = (ctypes.addressof(dm.dmPosition) - ctypes.addressof(dm),
+                   ctypes.addressof(inp.mi) - ctypes.addressof(inp),
+                   ctypes.addressof(pti.penInfo) - ctypes.addressof(pti))
+        if offsets != (76, 8, 8):
+            log(f"FALLA posición de campos en uniones: {offsets} (esperado (76, 8, 8))")
+            ok = False
+        else:
+            log("OK  campos de uniones anónimas (dmPosition, mi, penInfo)")
+    except AttributeError as e:
+        log(f"FALLA campo de unión anónima: {e}")
+        ok = False
+
     mods = MODULES + (WINDOWS_MODULES if sys.platform == "win32" else [])
+    imported = 0
     for m in mods:
         try:
             importlib.import_module(m)
+            imported += 1
         except Exception as e:  # noqa: BLE001
             log(f"FALLA importar {m}: {type(e).__name__}: {e}")
             ok = False
-    log(f"OK  {len(mods)} módulos importados" if ok else "FALLA importación")
+    if imported == len(mods):
+        log(f"OK  {len(mods)} módulos importados")
 
     if sys.platform == "win32":
         log(f"    puntero sintético (lápiz): {getattr(W, 'HAS_SYNTHETIC_POINTER', False)}")

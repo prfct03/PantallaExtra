@@ -129,6 +129,7 @@ jobs:
       # Lo siguiente depende de la máquina de GitHub (sin tarjeta de video real);
       # si falla no detiene la compilación, pero el registro sirve para revisar.
       - name: Captura real de pantalla y ratón
+        id: captura
         continue-on-error: true
         working-directory: windows
         run: python -m pantallaextra.selftest captura entrada
@@ -144,12 +145,14 @@ jobs:
           pnputil /enum-devices /class Display
 
       - name: Pantalla virtual
+        id: pantalla
         if: steps.vdd.outcome == 'success'
         continue-on-error: true
         working-directory: windows
         run: python -m pantallaextra.selftest vdd
 
       - name: Prueba completa con pantalla virtual e iPad simulado
+        id: completa
         if: steps.vdd.outcome == 'success'
         continue-on-error: true
         working-directory: windows
@@ -162,6 +165,21 @@ jobs:
           $ipad | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
           Get-Content $out
           if (-not (Select-String -Path $out -Pattern "RESULTADO frames=[1-9]")) { exit 1 }
+
+      - name: Resumen de pruebas opcionales
+        if: always()
+        env:
+          CAPTURA: ${{ steps.captura.outcome }}
+          VDD: ${{ steps.vdd.outcome }}
+          PANTALLA: ${{ steps.pantalla.outcome }}
+          COMPLETA: ${{ steps.completa.outcome }}
+        run: |
+          $r = [ordered]@{ "Captura y ratón" = $env:CAPTURA; "Instalar Parsec VDD" = $env:VDD;
+                           "Pantalla virtual" = $env:PANTALLA; "Prueba con pantalla virtual" = $env:COMPLETA }
+          foreach ($k in $r.Keys) {
+            Write-Host "$k : $($r[$k])"
+            if ($r[$k] -eq "failure") { Write-Host "::warning::Prueba opcional falló: $k" }
+          }
 
       - name: Crear PantallaExtra.exe
         working-directory: windows
