@@ -111,7 +111,8 @@ def _display_info(mon: displays.Monitor, virtual: bool, label: str) -> DisplayIn
         raise DisplayError(f"No se encontró {mon.name} para capturar (DXGI)")
     return DisplayInfo(
         name=mon.name, label=label, x=mon.x, y=mon.y, width=mon.width, height=mon.height,
-        refresh=mon.refresh or 60, capture=CaptureSource("ddagrab", out.adapter_index, out.output_index),
+        refresh=mon.refresh or 60, capture=CaptureSource("ddagrab", out.adapter_index, out.output_index,
+                                                    rect=(mon.x, mon.y, mon.width, mon.height)),
         virtual=virtual,
     )
 

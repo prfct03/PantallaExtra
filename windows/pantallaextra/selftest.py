@@ -121,8 +121,8 @@ def _capture_from(device_name: str | None, seconds: float = 3.0) -> bool:
         return False
     w, h = out.width - out.width % 2, out.height - out.height % 2
     params = StreamParams(width=w, height=h, fps=60, bitrate_kbps=20000)
-    enc = Encoder(find_ffmpeg() or "ffmpeg", CaptureSource("ddagrab", out.adapter_index, out.output_index),
-                  params, lambda s: log("    " + s))
+    src = CaptureSource("ddagrab", out.adapter_index, out.output_index, rect=(out.x, out.y, w, h))
+    enc = Encoder(find_ffmpeg() or "ffmpeg", src, params, lambda s: log("    " + s))
     try:
         cfg = enc.start()
         log(f"    {enc.pipeline.describe() if enc.pipeline else '?'}: {cfg.codec}, {len(cfg.parameter_sets)} conjuntos")

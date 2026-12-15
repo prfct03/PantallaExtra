@@ -63,6 +63,9 @@ class CaptureSource:
     kind: str = "ddagrab"                   # "ddagrab" (Windows) | "test" (patrón de prueba)
     adapter_index: int = 0
     output_index: int = 0
+    # Rectángulo de la pantalla en el escritorio (x, y, ancho, alto). Permite el plan B
+    # (captura GDI) si Desktop Duplication no arranca en esta PC.
+    rect: tuple[int, int, int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -70,13 +73,15 @@ class Pipeline:
     family: str
     codec: str
     gpu_path: bool = True                   # False = las imágenes pasan por la CPU
+    grabber: str = "ddagrab"                # "ddagrab" | "gdigrab" (plan B, más lento)
 
     @property
     def encoder(self) -> str:
         return ENCODER_NAMES[(self.family, self.codec)]
 
     def describe(self) -> str:
-        return f"{self.codec.upper()} · {FAMILY_LABEL[self.family]}"
+        extra = " · captura GDI" if self.grabber == "gdigrab" else ""
+        return f"{self.codec.upper()} · {FAMILY_LABEL[self.family]}{extra}"
 
 
 class EncoderError(Exception):
@@ -161,6 +166,11 @@ def candidate_pipelines(params: StreamParams, available: set[str], source: Captu
                 result.append(Pipeline(family, codec, gpu_path=False))
     if not result and "libx264" in available:
         result.append(Pipeline("x264", "h264", gpu_path=False))
+    if source.kind == "ddagrab" and source.rect:
+        # Plan B: captura GDI (sin Desktop Duplication). Más lenta, pero arranca
+        # en PCs donde Direct3D no está disponible (sin controlador de video, etc.).
+        result += [Pipeline(p.family, p.codec, gpu_path=False, grabber="gdigrab")
+                   for p in result if not p.gpu_path]
     return result
 
 
@@ -194,7 +204,18 @@ def _encoder_options(p: Pipeline, params: StreamParams) -> list[str]:
 
 def build_command(ffmpeg: str, source: CaptureSource, params: StreamParams, p: Pipeline) -> list[str]:
     cmd = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "warning"]
-    if source.kind == "ddagrab":
+    if source.kind == "ddagrab" and p.grabber == "gdigrab":
+        if not source.rect:
+            raise EncoderError("falta el rectángulo de la pantalla para la captura GDI")
+        x, y, w, h = source.rect
+        cmd += [
+            "-f", "gdigrab", "-framerate", str(params.fps), "-draw_mouse", "1",
+            "-offset_x", str(x), "-offset_y", str(y), "-video_size", f"{w - w % 2}x{h - h % 2}",
+            "-i", "desktop",
+        ]
+        if p.family in HARDWARE_FAMILIES:
+            cmd += ["-vf", "format=nv12"]
+    elif source.kind == "ddagrab":
         grab = f"ddagrab=output_idx={source.output_index}:framerate={params.fps}:draw_mouse=1"
         if p.gpu_path:
             if p.family == "qsv":
