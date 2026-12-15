@@ -153,7 +153,15 @@ class VirtualDisplayBackend:
             self._close()
             raise DisplayError(f"No se pudo crear la pantalla virtual: {e}") from e
         self.log(f"Pantalla virtual creada (índice {self.index})")
+        try:
+            return self._setup(before, target, width, height, fps)
+        except BaseException:
+            # Si algo falla, quitar la pantalla: si no, cada reintento dejaría una más.
+            self.release()
+            raise
 
+    def _setup(self, before: set[str], target: tuple[int, int], width: int, height: int,
+               fps: int) -> DisplayInfo:
         mon = self._wait_new_monitor(before)
         if not mon.attached:
             self.log("La pantalla nueva no está en el escritorio: activando el modo Extender")
@@ -226,7 +234,7 @@ class VirtualDisplayBackend:
                 time.sleep(0.5)  # puede estar reiniciándose tras registrar la resolución
 
     def _wait_new_monitor(self, before: set[str]) -> displays.Monitor:
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             parsec = [m for m in displays.list_monitors(include_detached=True) if m.is_parsec]
             new = [m for m in parsec if m.name not in before]
