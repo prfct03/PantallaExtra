@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 APP_NAME = "PantallaExtra"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 
 def data_dir() -> Path:

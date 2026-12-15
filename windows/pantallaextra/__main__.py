@@ -31,6 +31,12 @@ def _attach_console() -> None:
 
 
 def main() -> int:
+    # Paso con permisos de administrador (lo lanza el propio programa con el aviso de UAC).
+    if len(sys.argv) == 3 and sys.argv[1] == "--registrar-modos":
+        from .win.virtual_display import parse_modes_arg, write_modes_elevated
+
+        return write_modes_elevated(parse_modes_arg(sys.argv[2]))
+
     parser = argparse.ArgumentParser(prog="PantallaExtra")
     parser.add_argument("--consola", action="store_true", help="sin ventana; registro en la terminal")
     parser.add_argument("--ip", help="conectar por Wi-Fi a esta IP")

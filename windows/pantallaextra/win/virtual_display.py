@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-import base64
+import ctypes
+import json
 import subprocess
+import sys
 import time
 import winreg
+from pathlib import Path
 from typing import Callable
 
 from ..backends import DisplayError, DisplayInfo
+from ..config import APP_VERSION, data_dir
 from ..encoder import CaptureSource
 from . import displays, dxgi
 from .vdd import DRIVER_URL, ParsecVdd, VddError, VddNotInstalled
@@ -44,21 +48,121 @@ def registry_modes() -> dict[int, tuple[int, int, int]]:
     return modes
 
 
-def _elevated_powershell(script: str, timeout: float = 180) -> bool:
-    """Ejecuta un script de PowerShell como administrador (aparece el aviso de UAC)."""
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    outer = (
-        "Start-Process -FilePath powershell.exe -Verb RunAs -Wait -WindowStyle Hidden "
-        f"-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}'"
-    )
+# ------------------------------------------------------------ registrar resoluciones
+
+_STATE_FILE = "modos.json"
+
+
+def _declined_load() -> set[tuple[int, int]]:
+    """Resoluciones que no se pudieron registrar (no volver a pedir permiso en cada inicio)."""
     try:
-        r = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", outer],
-            capture_output=True, timeout=timeout, creationflags=0x08000000,
-        )
-        return r.returncode == 0
+        data = json.loads((data_dir() / _STATE_FILE).read_text(encoding="utf-8"))
+        if data.get("version") == APP_VERSION:
+            return {tuple(x) for x in data.get("declined", [])}
+    except (OSError, ValueError, TypeError):
+        pass
+    return set()
+
+
+def _declined_save() -> None:
+    try:
+        (data_dir() / _STATE_FILE).write_text(
+            json.dumps({"version": APP_VERSION, "declined": sorted(_declined)}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+_declined.update(_declined_load())
+
+
+class _SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32), ("fMask", ctypes.c_uint32), ("hwnd", ctypes.c_void_p),
+        ("lpVerb", ctypes.c_wchar_p), ("lpFile", ctypes.c_wchar_p), ("lpParameters", ctypes.c_wchar_p),
+        ("lpDirectory", ctypes.c_wchar_p), ("nShow", ctypes.c_int), ("hInstApp", ctypes.c_void_p),
+        ("lpIDList", ctypes.c_void_p), ("lpClass", ctypes.c_wchar_p), ("hkeyClass", ctypes.c_void_p),
+        ("dwHotKey", ctypes.c_uint32), ("hIcon", ctypes.c_void_p), ("hProcess", ctypes.c_void_p),
+    ]
+
+
+def _run_elevated(args: list[str], timeout: float = 120) -> bool:
+    """Vuelve a abrir PantallaExtra como administrador (aviso de UAC) con `args` y espera."""
+    if getattr(sys, "frozen", False):
+        exe, params, cwd = sys.executable, args, None
+    else:
+        exe = sys.executable
+        params = ["-m", "pantallaextra", *args]
+        cwd = str(Path(__file__).resolve().parents[2])
+    info = _SHELLEXECUTEINFOW()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x00000040 | 0x00000400   # SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI
+    info.lpVerb = "runas"
+    info.lpFile = exe
+    info.lpParameters = subprocess.list2cmdline(params)
+    info.lpDirectory = cwd
+    info.nShow = 0                           # SW_HIDE
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_SHELLEXECUTEINFOW)]
+    shell32.ShellExecuteExW.restype = ctypes.c_int
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    if not shell32.ShellExecuteExW(ctypes.byref(info)) or not info.hProcess:
+        return False                         # el usuario dijo "No" en el aviso de UAC
+    try:
+        kernel32.WaitForSingleObject(info.hProcess, int(timeout * 1000))
+        code = ctypes.c_uint32(1)
+        kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+        return code.value == 0
+    finally:
+        kernel32.CloseHandle(info.hProcess)
+
+
+def _parsec_instance_ids() -> list[str]:
+    """Identificadores de dispositivo del adaptador Parsec (para reiniciarlo con pnputil)."""
+    try:
+        r = subprocess.run(["pnputil", "/enum-devices", "/class", "Display"], capture_output=True,
+                           text=True, errors="replace", timeout=30, creationflags=0x08000000)
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return []
+    ids = []
+    for block in r.stdout.split("\n\n"):
+        lines = [ln.split(":", 1) for ln in block.splitlines() if ":" in ln]
+        values = [v.strip() for _, v in lines]
+        if any("Parsec" in v for v in values) and values:
+            ids.append(values[0])            # la primera línea es el Instance ID
+    return ids
+
+
+def write_modes_elevated(spec: list[tuple[int, int, int, int]]) -> int:
+    """(Proceso con permisos de administrador) escribe los modos y reinicia el adaptador.
+
+    `spec` = [(ranura, ancho, alto, hz), …]. Devuelve el código de salida.
+    """
+    try:
+        for slot, w, h, hz in spec:
+            with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, f"{_REG_BASE}\\{slot}", 0,
+                                    winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY) as k:
+                winreg.SetValueEx(k, "width", 0, winreg.REG_DWORD, w)
+                winreg.SetValueEx(k, "height", 0, winreg.REG_DWORD, h)
+                winreg.SetValueEx(k, "hz", 0, winreg.REG_DWORD, hz)
+    except OSError:
+        return 2
+    for dev in _parsec_instance_ids():
+        try:
+            r = subprocess.run(["pnputil", "/restart-device", dev], capture_output=True,
+                               timeout=60, creationflags=0x08000000)
+            if r.returncode != 0:
+                subprocess.run(["pnputil", "/disable-device", dev], capture_output=True,
+                               timeout=60, creationflags=0x08000000)
+                time.sleep(2)
+                subprocess.run(["pnputil", "/enable-device", dev], capture_output=True,
+                               timeout=60, creationflags=0x08000000)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return 0
 
 
 def install_modes(wanted: list[tuple[int, int, int]], log: LogFn) -> bool:
@@ -67,30 +171,26 @@ def install_modes(wanted: list[tuple[int, int, int]], log: LogFn) -> bool:
     free = [s for s in range(5) if s not in current]
     # Las ranuras 2-4 las puede reescribir la app de Parsec: preferimos 0 y 1.
     preferred = [s for s in (0, 1) if s in free] + [s for s in free if s not in (0, 1)] + [0, 1]
-    lines = ["$ErrorActionPreference = 'Stop'"]
-    used = []
-    for (w, h, hz), slot in zip(wanted, preferred):
-        used.append(slot)
-        key = f"HKLM:\\SOFTWARE\\Parsec\\vdd\\{slot}"
-        lines += [
-            f"New-Item -Path '{key}' -Force | Out-Null",
-            f"New-ItemProperty -Path '{key}' -Name width -PropertyType DWord -Value {w} -Force | Out-Null",
-            f"New-ItemProperty -Path '{key}' -Name height -PropertyType DWord -Value {h} -Force | Out-Null",
-            f"New-ItemProperty -Path '{key}' -Name hz -PropertyType DWord -Value {hz} -Force | Out-Null",
-        ]
-    lines += [
-        "$dev = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
-        "Where-Object { $_.HardwareID -contains 'Root\\Parsec\\VDA' }",
-        "if ($dev) { $dev | Disable-PnpDevice -Confirm:$false; Start-Sleep -Seconds 2; "
-        "$dev | Enable-PnpDevice -Confirm:$false }",
-    ]
-    log(f"Registrando modos {wanted} en las ranuras {used} del controlador (con permiso de administrador)")
-    _elevated_powershell("\n".join(lines))
+    spec = [(slot, w, h, hz) for (w, h, hz), slot in zip(wanted, preferred)]
+    log(f"Registrando modos {wanted} en las ranuras {[s[0] for s in spec]} del controlador "
+        "(con permiso de administrador)")
+    arg = ",".join(f"{slot}:{w}x{h}@{hz}" for slot, w, h, hz in spec)
+    _run_elevated(["--registrar-modos", arg])
     after = set(registry_modes().values())
     ok = all(m in after for m in wanted)
     if ok:
         time.sleep(2)  # el adaptador se está reiniciando
     return ok
+
+
+def parse_modes_arg(arg: str) -> list[tuple[int, int, int, int]]:
+    spec = []
+    for item in arg.split(","):
+        slot, rest = item.split(":")
+        size, hz = rest.split("@")
+        w, h = size.split("x")
+        spec.append((int(slot), int(w), int(h), int(hz)))
+    return spec
 
 
 def best_preset(width: int, height: int) -> tuple[int, int]:
@@ -140,6 +240,7 @@ class VirtualDisplayBackend:
                         "(solo la primera vez)…")
             if not install_modes(wanted, self.log):
                 _declined.add(target)
+                _declined_save()
                 target = best_preset(width, height)
                 self.log(f"No se registró la resolución nativa; se usará {target[0]}x{target[1]}")
                 self.status(f"Usando {target[0]}x{target[1]} (no se registró la resolución nativa)")
