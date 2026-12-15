@@ -142,7 +142,7 @@ Los cambios se aplican en la siguiente conexión.
 | La pantalla se ve negra o congelada | Toca **Desconectar** en las estadísticas del iPad (3 dedos); se reconecta solo |
 | El toque cae en otro lugar | Revisa que la escala de Windows no haya cambiado a mitad de la sesión; desconecta y reconecta |
 | La app del iPad dejó de abrir | Pasaron 7 días: vuelve a firmarla con Sideloadly |
-| Va lento | Usa el cable; en el programa, comprueba que el codificador sea de tu tarjeta de video (NVIDIA/AMD/Intel) y no "CPU" |
+| Va lento | Usa el cable; en el programa, comprueba que el codificador sea de tu tarjeta de video (NVIDIA/AMD/Intel) y no "CPU". Si dice "captura GDI", es el modo de respaldo: actualiza el controlador de tu tarjeta de video |
 
 El programa guarda un registro en `%APPDATA%\PantallaExtra\registro.txt` (botón **Ver
 registro**). Para diagnóstico desde una terminal:
