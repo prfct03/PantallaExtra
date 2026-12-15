@@ -1,0 +1,216 @@
+# Compila la app del iPad (en una Mac de GitHub) y el programa de Windows.
+# Los archivos quedan en la pestaña "Actions" (Artifacts) y, en cada cambio
+# en main, también en "Releases" para descargarlos directo.
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compilar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipad:
+    name: App del iPad (.ipa sin firmar)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versión de Xcode
+        run: xcodebuild -version
+
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+
+      - name: Generar el proyecto de Xcode
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Compilar
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project PantallaExtra.xcodeproj \
+            -target PantallaExtra \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee xcodebuild.log | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Release-iphoneos/PantallaExtra.app
+
+      - name: Mostrar errores de compilación
+        if: failure()
+        working-directory: ios
+        run: |
+          grep -E "error:" xcodebuild.log | sort -u | head -40 | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
+          tail -60 xcodebuild.log
+
+      - name: Empaquetar .ipa
+        working-directory: ios
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Release-iphoneos/PantallaExtra.app out/Payload/
+          (cd out && zip -qry ../PantallaExtra.ipa Payload)
+          ls -lh PantallaExtra.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PantallaExtra-iPad
+          path: ios/PantallaExtra.ipa
+          if-no-files-found: error
+
+  windows:
+    name: Programa de Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r windows/requirements.txt pyinstaller
+
+      - name: Descargar ffmpeg
+        run: |
+          $base = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest"
+          $ok = $false
+          foreach ($name in @("ffmpeg-n8.1-latest-win64-gpl-8.1.zip", "ffmpeg-master-latest-win64-gpl.zip")) {
+            try {
+              Invoke-WebRequest "$base/$name" -OutFile ffmpeg.zip
+              Write-Host "Descargado $name"
+              $ok = $true
+              break
+            } catch { Write-Host "No se pudo bajar $name" }
+          }
+          if (-not $ok) { exit 1 }
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-dl
+          New-Item -ItemType Directory -Force windows/ffmpeg | Out-Null
+          Copy-Item (Get-ChildItem ffmpeg-dl -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName windows/ffmpeg/
+          $lic = Get-ChildItem ffmpeg-dl -Recurse -Filter LICENSE.txt | Select-Object -First 1
+          if ($lic) { Copy-Item $lic.FullName windows/ffmpeg/LICENSE.txt }
+          & windows/ffmpeg/ffmpeg.exe -hide_banner -version | Select-Object -First 1
+
+      - name: Pruebas básicas (estructuras, módulos, codificadores)
+        working-directory: windows
+        run: python -m pantallaextra.selftest basico
+
+      - name: Prueba completa con un iPad simulado (patrón de prueba)
+        working-directory: windows
+        run: |
+          $out = "$env:RUNNER_TEMP\ipad.txt"
+          $ipad = Start-Process python -ArgumentList "..\tools\fake_ipad.py","--segundos","6","--salida","$env:RUNNER_TEMP\recibido.bin" `
+                    -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError "$env:RUNNER_TEMP\ipad-err.txt"
+          Start-Sleep 2
+          python -m pantallaextra --prueba --ip 127.0.0.1 --segundos 15
+          $ipad | Wait-Process -Timeout 30
+          Get-Content $out
+          if (-not (Select-String -Path $out -Pattern "RESULTADO frames=[1-9]")) { Get-Content "$env:RUNNER_TEMP\ipad-err.txt"; exit 1 }
+
+      # Lo siguiente depende de la máquina de GitHub (sin tarjeta de video real);
+      # si falla no detiene la compilación, pero el registro sirve para revisar.
+      - name: Captura real de pantalla y ratón
+        continue-on-error: true
+        working-directory: windows
+        run: python -m pantallaextra.selftest captura entrada
+
+      - name: Instalar Parsec VDD (pantalla virtual)
+        id: vdd
+        continue-on-error: true
+        run: |
+          Invoke-WebRequest "https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe" -OutFile parsec-vdd.exe
+          $p = Start-Process .\parsec-vdd.exe -ArgumentList "/S" -Wait -PassThru
+          Write-Host "Instalador terminó con código $($p.ExitCode)"
+          Start-Sleep 5
+          pnputil /enum-devices /class Display
+
+      - name: Pantalla virtual
+        if: steps.vdd.outcome == 'success'
+        continue-on-error: true
+        working-directory: windows
+        run: python -m pantallaextra.selftest vdd
+
+      - name: Prueba completa con pantalla virtual e iPad simulado
+        if: steps.vdd.outcome == 'success'
+        continue-on-error: true
+        working-directory: windows
+        run: |
+          $out = "$env:RUNNER_TEMP\ipad2.txt"
+          $ipad = Start-Process python -ArgumentList "..\tools\fake_ipad.py","--segundos","8","--ancho","1366","--alto","1024","--salida","$env:RUNNER_TEMP\recibido2.bin" `
+                    -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError "$env:RUNNER_TEMP\ipad2-err.txt"
+          Start-Sleep 2
+          python -m pantallaextra --consola --ip 127.0.0.1 --pantalla virtual --segundos 60
+          $ipad | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
+          Get-Content $out
+          if (-not (Select-String -Path $out -Pattern "RESULTADO frames=[1-9]")) { exit 1 }
+
+      - name: Crear PantallaExtra.exe
+        working-directory: windows
+        run: |
+          pyinstaller --noconfirm --clean --windowed --name PantallaExtra --icon icon.ico `
+            --add-binary "ffmpeg/ffmpeg.exe;ffmpeg" --add-data "icon.ico;." `
+            --collect-submodules zeroconf run.py
+          if (Test-Path ffmpeg/LICENSE.txt) { Copy-Item ffmpeg/LICENSE.txt dist/PantallaExtra/LICENCIA-ffmpeg.txt }
+          Get-ChildItem dist/PantallaExtra | Format-Table Name, Length
+
+      - name: Probar PantallaExtra.exe con el iPad simulado
+        working-directory: windows
+        run: |
+          $out = "$env:RUNNER_TEMP\ipad3.txt"
+          $ipad = Start-Process python -ArgumentList "..\tools\fake_ipad.py","--segundos","5","--salida","$env:RUNNER_TEMP\recibido3.bin" `
+                    -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError "$env:RUNNER_TEMP\ipad3-err.txt"
+          Start-Sleep 2
+          Start-Process dist\PantallaExtra\PantallaExtra.exe -ArgumentList "--prueba","--ip","127.0.0.1","--segundos","15" -Wait
+          $ipad | Wait-Process -Timeout 30
+          Get-Content $out
+          Get-Content "$env:APPDATA\PantallaExtra\registro.txt" -ErrorAction SilentlyContinue | Select-Object -Last 15
+          if (-not (Select-String -Path $out -Pattern "RESULTADO frames=[1-9]")) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PantallaExtra-Windows
+          path: windows/dist/PantallaExtra
+          if-no-files-found: error
+
+  publicar:
+    name: Publicar en Releases
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [ipad, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+
+      - name: Crear la versión
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd art/PantallaExtra-Windows && zip -qr ../../PantallaExtra-Windows.zip .)
+          cp art/PantallaExtra-iPad/PantallaExtra.ipa .
+          tag="v1.0.${{ github.run_number }}"
+          gh release create "$tag" PantallaExtra.ipa PantallaExtra-Windows.zip \
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+            --title "PantallaExtra $tag" \
+            --notes "PantallaExtra.ipa: instálala en el iPad con Sideloadly. PantallaExtra-Windows.zip: descomprime y abre PantallaExtra.exe. Instrucciones en el README."

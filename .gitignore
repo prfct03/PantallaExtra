@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+windows/build/
+windows/dist/
+windows/ffmpeg/
+windows/*.spec
+
+# iOS (lo genera XcodeGen / xcodebuild)
+ios/*.xcodeproj/
+ios/PantallaExtra/Info.plist
+ios/build/
+ios/out/
+ios/*.ipa
+ios/xcodebuild.log
+DerivedData/
+
+# Varios
+.DS_Store
+*.bin
+*.h26x
